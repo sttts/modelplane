@@ -403,6 +403,7 @@
         kubernetes = [ ];
         crossplane-models = [ ];
         pydantic = [ ];
+        pyyaml = [ ];
       };
     in
     {
@@ -440,6 +441,25 @@
                 exec python -m pytest e2e/tests \
                   -o log_cli=true --log-cli-level=INFO "$@"
                 ;;
+              --dynamo)
+                shift
+                case "''${1:-}" in
+                  "")
+                    python -m e2e.environment up --dynamo
+                    exec python -m pytest e2e/dynamo \
+                      -o log_cli=true --log-cli-level=INFO
+                    ;;
+                  --test)
+                    shift
+                    exec python -m pytest e2e/dynamo \
+                      -o log_cli=true --log-cli-level=INFO "$@"
+                    ;;
+                  *)
+                    echo "usage: nix run .#e2e -- --dynamo [--test [pytest args...]]" >&2
+                    exit 2
+                    ;;
+                esac
+                ;;
               --cloud)
                 shift
                 cloud="''${1:?--cloud needs a cloud, e.g. --cloud eks}"
@@ -466,6 +486,7 @@
               *)
                 echo "usage: nix run .#e2e -- [--no-apply |" \
                   "--verify [pytest args...] | --test [pytest args...] |" \
+                  "--dynamo [--test [pytest args...]] |" \
                   "--cloud <cloud> [--no-apply | --test [pytest args...]] |" \
                   "--clean]" >&2
                 exit 2

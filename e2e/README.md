@@ -52,6 +52,43 @@ Ready without a real model or GPU.
 | Status propagation and foreground-deletion ordering | |
 | Telemetry: collector composed, engine discovered, series renamed and attributed | |
 
+### Dynamo with CPU Mocker engines
+
+```bash
+nix run .#e2e -- --dynamo
+# Run again against the existing clusters:
+nix run .#e2e -- --dynamo --test
+# Delete both clusters after the run:
+nix run .#e2e -- --clean
+```
+
+This leg uses the same two kind clusters and fake DRA driver, with
+`InferenceCluster.spec.stack: Dynamo`. It builds the vLLM and SGLang Mocker
+servers from the exact Dynamo source revision used by the generated sidecar
+and frontend images, then loads the test image into the workload cluster.
+The first build compiles Rust binaries. Subsequent builds reuse Docker's
+Cargo caches.
+
+The leg exercises native vLLM Mocker, native SGLang Mocker and the integrated
+Python Mocker in Unified and PrefillDecode mode. Cases run sequentially. Each case
+creates a ModelDeployment and ModelService through the real control plane,
+waits for the generated DGD's observed-generation readiness, and sends
+streaming and non-streaming OpenAI chat-completion requests through the
+InferenceGateway. It checks generated sidecars, allocated ResourceClaims and
+foreground deletion of the graph before the next case.
+
+Native Mocker servers use the model name for both tokenizer identity and the
+served alias. The test deployment is `microsoft/phi-4`, matching
+a public Phi-4 tokenizer. The frontend fetches its configuration and tokenizer
+files, without model weights. The integrated Mocker supports separate
+`--model-path` and `--model-name` values.
+
+The native cases run the real runtime sidecar and frontend. Prefill/decode
+handoff metadata crosses those processes, but the Mocker simulates inference
+and KV transfer. No NIXL transport or GPU kernels run. The Standard leg covers
+Anthropic, audio, telemetry and authentication.
+Both legs run under the existing `test-e2e` CI label.
+
 ### Telemetry
 
 `60-telemetry.yaml` creates a `TelemetryDestination` with the collector's

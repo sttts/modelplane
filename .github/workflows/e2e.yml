@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   e2e:
+    name: ${{ matrix.name }}
     # Run on manual dispatch, when the test-e2e label is added, or on a push
     # (synchronize/opened/reopened) while the PR carries it. Scoping the
     # `labeled` event to test-e2e keeps adding any *other* label from firing a
@@ -31,10 +32,20 @@ jobs:
       || (github.event.action == 'labeled' && github.event.label.name == 'test-e2e')
       || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'test-e2e'))
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: e2e
+            serving: standard
+            timeout: 60
+          - name: e2e-dynamo
+            serving: dynamo
+            timeout: 90
     # Generous: a cold Nix cache (the Actions cache throttles) rebuilds the
     # function images, on top of the two-cluster bring-up and serving-stack
-    # install. 45m was too tight on a cold run.
-    timeout-minutes: 60
+    # install. The Dynamo leg also compiles its native Mocker test servers.
+    timeout-minutes: ${{ matrix.timeout }}
 
     steps:
       # Two kind clusters and the serving stack need more disk than the runner
@@ -66,10 +77,15 @@ jobs:
 
       # The exact command a developer runs locally (--print-build-logs is only CI
       # verbosity), so a green run here and a green run on a laptop mean the same
-      # thing. It brings up both clusters, deploys the mock model, and runs the
-      # tests in e2e/tests/, exiting non-zero if any fails.
+      # thing. Each leg brings up both clusters and verifies its serving path,
+      # exiting non-zero if any test fails.
       - name: Run e2e
-        run: nix run .#e2e --print-build-logs -- --verify
+        run: |
+          if [ "${{ matrix.serving }}" = dynamo ]; then
+            nix run .#e2e --print-build-logs -- --dynamo
+          else
+            nix run .#e2e --print-build-logs -- --verify
+          fi
 
       # On failure, capture what the clusters looked like before teardown.
       # `kind export logs` dumps every pod's logs (crossplane, providers, the
@@ -82,14 +98,14 @@ jobs:
             kind export logs e2e-logs/control-plane --name modelplane-e2e-local || true
             kind export logs e2e-logs/workload --name modelplane-e2e-workload || true
             kubectl --context kind-modelplane-e2e-local get composite -o wide > e2e-logs/composites.txt 2>&1 || true
-            kubectl --context kind-modelplane-e2e-local -n ml-team get modeldeployment,modelreplica,modelendpoint,modelservice -o yaml > e2e-logs/model.yaml 2>&1 || true
+            kubectl --context kind-modelplane-e2e-local get modeldeployment,modelreplica,modelendpoint,modelservice -A -o yaml > e2e-logs/model.yaml 2>&1 || true
           '
 
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: e2e-diagnostics
+          name: e2e-diagnostics-${{ matrix.serving }}
           path: e2e-logs
           if-no-files-found: ignore
 
