@@ -1,0 +1,29 @@
+{
+  "name": "SGLangMockerListen",
+  "reason": "CPU Mocker workers either integrate Dynamo or expose the selected native protocol for the real sidecar.",
+  "container": {
+    "name": "engine",
+    "image": "example/mocker:1",
+    "command": [
+      "dynamo-sglang-mocker-server"
+    ],
+    "args": [
+      "--listen=[::]:30002",
+      "--model=sshleifer/tiny-gpt2"
+    ]
+  },
+  "phase": null,
+  "want": {
+    "interface": {
+      "backend": "sglang",
+      "grpc_port": 30002,
+      "model_path": null,
+      "context_length": null
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:30002"
+    ],
+    "system_port": 9090
+  }
+}

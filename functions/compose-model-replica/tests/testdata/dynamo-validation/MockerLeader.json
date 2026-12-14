@@ -1,0 +1,67 @@
+{
+  "name": "MockerLeader",
+  "reason": "Integrated Mocker processes use independent Standalone members rather than a native multi-node launch.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 3,
+          "members": [
+            {
+              "role": "Leader",
+              "nodePoolName": "frontier",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "example/cpu-mocker:1",
+                      "command": [
+                        "python3",
+                        "-m",
+                        "dynamo.mocker"
+                      ],
+                      "args": [
+                        "--model-path",
+                        "sshleifer/tiny-gpt2",
+                        "--model-name",
+                        "ml-team/r"
+                      ]
+                    },
+                    {
+                      "name": "logging",
+                      "image": "example/logger:1",
+                      "args": [
+                        "--stdout"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": "Dynamo Mocker requires Standalone members; use engine phases for prefill/decode"
+}

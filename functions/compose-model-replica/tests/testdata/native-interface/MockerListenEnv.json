@@ -1,0 +1,48 @@
+{
+  "name": "MockerListenEnv",
+  "reason": "An environment-based bind address can use the authored gRPC port as the concrete sidecar interface.",
+  "container": {
+    "name": "engine",
+    "image": "example/mocker:1",
+    "command": [
+      "/usr/local/bin/dynamo-vllm-mocker-server"
+    ],
+    "args": [
+      "--listen",
+      "$(BIND_ADDRESS)",
+      "--model",
+      "sshleifer/tiny-gpt2"
+    ],
+    "env": [
+      {
+        "name": "BIND_ADDRESS",
+        "valueFrom": {
+          "secretKeyRef": {
+            "name": "bind",
+            "key": "address"
+          }
+        }
+      }
+    ],
+    "ports": [
+      {
+        "name": "grpc",
+        "containerPort": 30001
+      }
+    ]
+  },
+  "phase": null,
+  "want": {
+    "interface": {
+      "backend": "vllm",
+      "grpc_port": 30001,
+      "model_path": null,
+      "context_length": null
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:30001"
+    ],
+    "system_port": 9090
+  }
+}

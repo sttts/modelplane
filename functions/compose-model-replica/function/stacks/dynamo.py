@@ -201,7 +201,9 @@ def _pod_template(replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine, membe
         container["securityContext"] = security
     runtime = _runtime(replica, engine, member)
     serving = member.role != base.ROLE_WORKER or runtime is not None
-    if serving and not authored.readinessProbe:
+
+    # The integrated Mocker uses the operator's ordinary Dynamo /health probe.
+    if serving and not authored.readinessProbe and backend_framework(engine) != "mocker":
         port = _grpc_port(member)
         if backend_framework(engine) == "sglang":
             # SGLang exposes its own HealthCheck RPC rather than grpc.health.v1.Health.
@@ -300,6 +302,11 @@ def build(replica: v1alpha1.ModelReplica, provider_config: str) -> dict[str, k8s
                 composed[base.claim_key(engine, member)] = base.resource_claim_template(
                     replica, engine, member, provider_config
                 )
+    graph_spec: dict = {"components": components}
+
+    # Integrated Mocker workers have no native backend framework or sidecar.
+    if (framework := _graph_backend(replica)) != "mocker":
+        graph_spec["backendFramework"] = framework
     composed[workload_key(replica)] = base.wrap_object(
         provider_config,
         {
@@ -315,10 +322,7 @@ def build(replica: v1alpha1.ModelReplica, provider_config: str) -> dict[str, k8s
                     "nvidia.com/kai-scheduler-queue": KAI_QUEUE,
                 },
             },
-            "spec": {
-                "backendFramework": _graph_backend(replica),
-                "components": components,
-            },
+            "spec": graph_spec,
         },
         cel_query=READY_CEL,
         watch=True,

@@ -231,6 +231,14 @@ served name, just as native vLLM and SGLang launches do. The sidecar registers
 the name OpenEngine reports through `GetModelInfo`. Modelplane's existing
 ModelEndpoint rewrite targets that served name on both stacks.
 
+For GPU-free testing, `python3 -m dynamo.mocker` is also supported. It already
+contains the Dynamo runtime, so Modelplane generates the frontend without an
+extra sidecar or native backend framework. Use Standalone members, with engine
+phases for PrefillDecode. The native `dynamo-vllm-mocker-server` and
+`dynamo-sglang-mocker-server` commands instead use their corresponding real
+sidecars; `--listen HOST:PORT` supplies their gRPC port. All three Mocker forms
+require a Dynamo cluster, including when `serving.router` is omitted.
+
 Modelplane generates one frontend replica with KV routing and its HTTP Service
 on port 8000. Enable matching KV events in the native engine for complete cache
 routing data. Modelplane preserves the engine flags you supply.

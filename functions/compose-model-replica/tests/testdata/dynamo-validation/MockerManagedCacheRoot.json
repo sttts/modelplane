@@ -1,0 +1,76 @@
+{
+  "name": "MockerManagedCacheRoot",
+  "reason": "The integrated Mocker keeps the generated runtime/cache environment ownership contract.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 3,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "example/cpu-mocker:1",
+                      "command": [
+                        "python3",
+                        "-m",
+                        "dynamo.mocker"
+                      ],
+                      "args": [
+                        "--model-path",
+                        "sshleifer/tiny-gpt2",
+                        "--model-name",
+                        "ml-team/r"
+                      ],
+                      "env": [
+                        {
+                          "name": "HF_HUB_CACHE",
+                          "value": "/other-cache"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "logging",
+                      "image": "example/logger:1",
+                      "args": [
+                        "--stdout"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      },
+      "modelCacheRef": {
+        "name": "weights"
+      }
+    }
+  },
+  "want": "Dynamo manages HF_HUB_CACHE when modelCacheRef is set"
+}

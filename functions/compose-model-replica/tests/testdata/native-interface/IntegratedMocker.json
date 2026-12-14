@@ -1,0 +1,28 @@
+{
+  "name": "IntegratedMocker",
+  "reason": "CPU Mocker workers either integrate Dynamo or expose the selected native protocol for the real sidecar.",
+  "container": {
+    "name": "engine",
+    "image": "example/planner:1",
+    "command": [
+      "python3",
+      "-m",
+      "dynamo.mocker"
+    ],
+    "args": [
+      "--model-path",
+      "sshleifer/tiny-gpt2"
+    ]
+  },
+  "phase": null,
+  "want": {
+    "interface": {
+      "backend": "mocker",
+      "grpc_port": null,
+      "model_path": null,
+      "context_length": null
+    },
+    "runtime_args": [],
+    "system_port": 9090
+  }
+}

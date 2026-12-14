@@ -1,0 +1,69 @@
+{
+  "name": "MockerConflictingPort",
+  "reason": "The native Mocker listen socket must agree with the PodTemplate port used by its sidecar.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 3,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "example/mocker:1",
+                      "command": [
+                        "dynamo-vllm-mocker-server"
+                      ],
+                      "args": [
+                        "--listen",
+                        "0.0.0.0:30002"
+                      ],
+                      "ports": [
+                        {
+                          "name": "grpc",
+                          "containerPort": 30001
+                        }
+                      ]
+                    },
+                    {
+                      "name": "logging",
+                      "image": "example/logger:1",
+                      "args": [
+                        "--stdout"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": "The named grpc port and native --listen must agree"
+}

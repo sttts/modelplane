@@ -1,0 +1,31 @@
+{
+  "name": "VLLMMockerListen",
+  "reason": "CPU Mocker workers either integrate Dynamo or expose the selected native protocol for the real sidecar.",
+  "container": {
+    "name": "engine",
+    "image": "example/mocker:1",
+    "command": [
+      "/usr/local/bin/dynamo-vllm-mocker-server"
+    ],
+    "args": [
+      "--model",
+      "sshleifer/tiny-gpt2",
+      "--listen",
+      "0.0.0.0:30001"
+    ]
+  },
+  "phase": null,
+  "want": {
+    "interface": {
+      "backend": "vllm",
+      "grpc_port": 30001,
+      "model_path": null,
+      "context_length": null
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:30001"
+    ],
+    "system_port": 9090
+  }
+}

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 _MAX_PORT = 65535
 _MAX_CONTEXT = 4294967295
 _SHELL_ARGC = 3
+_MOCKER_SERVERS = {"dynamo-vllm-mocker-server": "vllm", "dynamo-sglang-mocker-server": "sglang"}
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,8 @@ def _launches(tokens: list[str]) -> list[tuple[int, str]]:
             found.append((i, "vllm"))
         elif command == "sglang-server":
             found.append((i, "sglang"))
+        elif command in _MOCKER_SERVERS:
+            found.append((i, _MOCKER_SERVERS[command]))
         elif command == "trtllm-serve":
             found.append((i, "trtllm"))
         elif token == "-m":
@@ -65,8 +68,9 @@ def _launches(tokens: list[str]) -> list[tuple[int, str]]:
                 ("vllm", "vllm"),
                 ("sglang", "sglang"),
                 ("tensorrt_llm.commands.serve", "trtllm"),
+                ("dynamo.mocker", "mocker"),
             ):
-                if following == module or (framework != "trtllm" and following.startswith(module + ".")):
+                if following == module or (framework in {"vllm", "sglang"} and following.startswith(module + ".")):
                     found.append((max(i - 1, 0), framework))
     return found
 
@@ -75,7 +79,10 @@ def backend(container: dict) -> str | None:
     """An explicit native launcher takes precedence over an image repository name."""
     tokens = argv(container)
     if any(
-        token == "-m" and tokens[i + 1 : i + 2] and tokens[i + 1].startswith("dynamo.")
+        token == "-m"
+        and tokens[i + 1 : i + 2]
+        and tokens[i + 1].startswith("dynamo.")
+        and tokens[i + 1] != "dynamo.mocker"
         for i, token in enumerate(tokens)
     ):
         raise ValueError("Dynamo requires native engine launches, not python -m dynamo backends")
@@ -102,11 +109,14 @@ def _native_tokens(container: dict) -> list[str]:
 
 
 def needs_runtime(member: dict) -> bool:
-    """TRT DP workers expose OpenEngine; TP followers and vLLM/SGLang workers do not."""
+    """Integrated Mocker owns its runtime; native TRT DP workers need a sidecar."""
+    container = next(c for c in member["template"]["spec"]["containers"] if c["name"] == "engine")
+    framework = backend(container)
+    if framework == "mocker":
+        return False
     if member.get("role") != "Worker":
         return True
-    container = next(c for c in member["template"]["spec"]["containers"] if c["name"] == "engine")
-    if backend(container) != "trtllm":
+    if framework != "trtllm":
         return False
     return (
         "--grpc" in _native_tokens(container)
@@ -150,6 +160,15 @@ def _grpc_port(container: dict, framework: str, tokens: list[str]) -> int | None
         port_flag = "--port"
     declared = {p["containerPort"] for p in container.get("ports") or [] if p.get("name") == "grpc"}
     value = flag(tokens, port_flag)
+    if any(token.rsplit("/", 1)[-1] in _MOCKER_SERVERS for token in tokens):
+        port_flag = "--listen"
+        listen = flag(tokens, port_flag)
+        if listen is not None:
+            host, separator, value = listen.rpartition(":")
+            if not separator or not host:
+                if not declared:
+                    raise ValueError("Native mocker --listen must include a host and port")
+                value = None
     if value is not None:
         try:
             declared.add(int(value))
@@ -206,6 +225,8 @@ def inspect(container: dict) -> Interface:
     framework = backend(container)
     if framework is None:
         raise ValueError("Cannot identify one native vLLM, SGLang or TensorRT-LLM backend")
+    if framework == "mocker":
+        return Interface(framework, None)
     tokens = _native_tokens(container)
     port = _grpc_port(container, framework, tokens)
     model = _model_path(container, tokens) if framework == "trtllm" else None
@@ -283,6 +304,8 @@ def frontend_env(spec: dict) -> list[dict]:
 
 
 def runtime_args(interface: Interface, phase: str | None) -> list[str]:
+    if interface.backend == "mocker":
+        return []
     args = ["--grpc-endpoint", f"127.0.0.1:{interface.grpc_port}"]
     if interface.model_path is not None:
         args.extend(["--model-path", interface.model_path])
@@ -308,6 +331,10 @@ def _validate_member(engine_name: str, member: dict, *, cached: bool) -> Interfa
         target = (probe.get("httpGet") or probe.get("tcpSocket") or {}).get("port")
         if isinstance(target, str) and target not in names:
             raise ValueError("Dynamo engine probes using named ports must explicitly declare those ports")
+    if backend(container) == "mocker":
+        if member.get("role", "Standalone") != "Standalone":
+            raise ValueError("Dynamo Mocker requires Standalone members; use engine phases for prefill/decode")
+        return inspect(container)
     if not needs_runtime(member):
         return None
     if backend(container) is None:
@@ -341,11 +368,14 @@ def _validate_model_env(spec: dict) -> None:
     for engine in spec["engines"]:
         for member in engine["members"]:
             container = next(c for c in member["template"]["spec"]["containers"] if c["name"] == "engine")
-            if not needs_runtime(member):
+            if not needs_runtime(member) and backend(container) != "mocker":
                 continue
             copied = {e["name"] for e in model_env(container, include_mounts=True)}
-            if "DYN_SYSTEM_PORT" in copied:
-                raise ValueError("Dynamo manages DYN_SYSTEM_PORT for generated runtime sidecars")
+            owns_runtime = backend(container) == "mocker"
+            if "DYN_SYSTEM_PORT" in copied or (
+                owns_runtime and any(e["name"] == "DYN_SYSTEM_PORT" for e in container.get("env") or [])
+            ):
+                raise ValueError("Dynamo manages DYN_SYSTEM_PORT for generated runtime consumers")
             if spec.get("modelCacheRef") and any(e["name"] == "HF_HUB_CACHE" for e in container.get("env") or []):
                 raise ValueError("Dynamo manages HF_HUB_CACHE when modelCacheRef is set")
 
@@ -423,6 +453,17 @@ def standard_ports(spec: dict) -> str | None:
     return None
 
 
+def _is_mocker(container: dict) -> bool:
+    """Recognize Dynamo-only mock processes without interpreting opaque Standard scripts."""
+    try:
+        tokens = argv(container)
+    except ValueError:
+        return False
+    return any(framework == "mocker" for _, framework in _launches(tokens)) or any(
+        token.rsplit("/", 1)[-1] in _MOCKER_SERVERS for token in tokens
+    )
+
+
 def validation_error(spec: dict, stack: str) -> str | None:
     """The stack contract used by placement and replica composition."""
     if stack == "Dynamo":
@@ -430,6 +471,14 @@ def validation_error(spec: dict, stack: str) -> str | None:
     serving = spec.get("serving") or {}
     if serving.get("router") == "Dynamo":
         return "serving.router: Dynamo requires a Dynamo cluster"
+    if any(
+        _is_mocker(c)
+        for engine in spec["engines"]
+        for member in engine["members"]
+        for c in member["template"]["spec"]["containers"]
+        if c["name"] == "engine"
+    ):
+        return "Dynamo Mocker requires a Dynamo cluster"
     if serving.get("mode") == "PrefillDecode" and not (
         serving.get("router") == "EndpointPicker" and serving.get("endpointPicker")
     ):
