@@ -23,13 +23,9 @@ from kubernetes import client
 
 from e2e import dynamo, gateway, kube, wait
 
-# Native Mocker discovery uses one name for the model source and served alias.
-# Matching the deployment's namespace/name to this public Phi-4 tokenizer keeps
-# both contracts intact without patching the frontend or downloading weights.
-NAMESPACE = "microsoft"
-DEPLOYMENT = "phi-4"
-MODEL = f"{NAMESPACE}/{DEPLOYMENT}"
-PLANNER_IMAGE = "nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261209-8d8c6cf"
+# Native discovery uses one model/tokenizer identity, so each native backend
+# needs its own public tokenizer. The integrated Mocker has a separate alias.
+INTEGRATED_MODEL = "microsoft/phi-4"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -38,15 +34,26 @@ class Case:
 
     backend: str
     mode: str
+    model: str
+
+    @property
+    def namespace(self) -> str:
+        """The deployment namespace, matching native discovery's model identity."""
+        return self.model.split("/", 1)[0]
+
+    @property
+    def name(self) -> str:
+        """The deployment name, distinct from the other concurrent backends."""
+        return self.model.split("/", 1)[1]
 
 
 CASES = [
-    Case(backend="vllm", mode="Unified"),
-    Case(backend="sglang", mode="Unified"),
-    Case(backend="mocker", mode="Unified"),
-    Case(backend="vllm", mode="PrefillDecode"),
-    Case(backend="sglang", mode="PrefillDecode"),
-    Case(backend="mocker", mode="PrefillDecode"),
+    Case(backend="vllm", mode="Unified", model="microsoft/phi-4"),
+    Case(backend="sglang", mode="Unified", model="microsoft/phi-4-mini-instruct"),
+    Case(backend="mocker", mode="Unified", model="e2e-mocker/integrated"),
+    Case(backend="vllm", mode="PrefillDecode", model="microsoft/phi-4"),
+    Case(backend="sglang", mode="PrefillDecode", model="microsoft/phi-4-mini-instruct"),
+    Case(backend="mocker", mode="PrefillDecode", model="e2e-mocker/integrated"),
 ]
 
 
@@ -56,11 +63,11 @@ def deployment(case: Case) -> dict:
     phases = ("Prefill", "Decode") if case.mode == "PrefillDecode" else (None,)
     for phase in phases:
         if case.backend == "mocker":
-            image = PLANNER_IMAGE
+            image = dynamo.PLANNER_IMAGE
             command = ["python3", "-m", "dynamo.mocker"]
             args = [
                 "--model-path",
-                MODEL,
+                INTEGRATED_MODEL,
                 "--model-name",
                 "$(MODELPLANE_SERVED_MODEL_NAME)",
                 "--speedup-ratio",
@@ -121,7 +128,7 @@ def deployment(case: Case) -> dict:
     return {
         "apiVersion": "modelplane.ai/v1alpha1",
         "kind": "ModelDeployment",
-        "metadata": {"name": DEPLOYMENT, "namespace": NAMESPACE},
+        "metadata": {"name": case.name, "namespace": case.namespace},
         "spec": {
             "replicas": 1,
             "template": {
@@ -134,7 +141,7 @@ def deployment(case: Case) -> dict:
     }
 
 
-def graphs(workload: kube.Cluster) -> list[dict]:
+def graphs(workload: kube.Cluster, case: Case) -> list[dict]:
     """Graphs belonging to this deployment, across its generated namespaces."""
     objects = workload.custom.list_cluster_custom_object(
         "nvidia.com", "v1beta1", "dynamographdeployments", _request_timeout=kube.TIMEOUT_SECONDS
@@ -143,7 +150,7 @@ def graphs(workload: kube.Cluster) -> list[dict]:
         g
         for g in objects["items"]
         if any(
-            c.get("podTemplate", {}).get("metadata", {}).get("labels", {}).get("modelplane.ai/deployment") == DEPLOYMENT
+            c.get("podTemplate", {}).get("metadata", {}).get("labels", {}).get("modelplane.ai/deployment") == case.name
             for c in g["spec"]["components"]
         )
     ]
@@ -151,7 +158,7 @@ def graphs(workload: kube.Cluster) -> list[dict]:
 
 def ready(control_plane: kube.Cluster, workload: kube.Cluster, case: Case) -> dict:
     """Require the real operator's observed-generation readiness, then the service route."""
-    found = graphs(workload)
+    found = graphs(workload, case)
     assert len(found) == 1, f"expected one graph, found {len(found)}"
     graph = found[0]
     status = graph.get("status", {})
@@ -166,12 +173,12 @@ def ready(control_plane: kube.Cluster, workload: kube.Cluster, case: Case) -> di
         if runtimes:
             assert runtimes[0]["command"] == [f"dynamo-{case.backend}-sidecar"]
             assert runtimes[0]["args"][:2] == ["--grpc-endpoint", "127.0.0.1:30001"]
-    md = control_plane.modelplane("modeldeployments", DEPLOYMENT, NAMESPACE)
+    md = control_plane.modelplane("modeldeployments", case.name, case.namespace)
     assert md is not None
     assert any(
         c["type"] == "ReplicasReady" and c["status"] == "True" for c in md.get("status", {}).get("conditions", [])
     ), md.get("status")
-    service = control_plane.modelplane("modelservices", "mock", NAMESPACE)
+    service = control_plane.modelplane("modelservices", case.name, case.namespace)
     assert service is not None
     assert any(
         c["type"] == "RoutingReady" and c["status"] == "True" for c in service.get("status", {}).get("conditions", [])
@@ -211,7 +218,7 @@ def exercise_serving(
 
     if case.backend == "vllm" and case.mode == "Unified":
         # Admission accepts an opaque image; reconciliation must retain the accepted graph.
-        accepted = graphs(workload)[0]["metadata"]
+        accepted = graphs(workload, case)[0]["metadata"]
         edited = deployment(case)
         container = edited["spec"]["template"]["spec"]["engines"][0]["members"][0]["template"]["spec"]["containers"][0]
         container["image"] = "example/unknown-engine:1"
@@ -219,21 +226,21 @@ def exercise_serving(
         control_plane.custom.patch_namespaced_custom_object(
             "modelplane.ai",
             "v1alpha1",
-            NAMESPACE,
+            case.namespace,
             "modeldeployments",
-            DEPLOYMENT,
+            case.name,
             {"spec": edited["spec"]},
             _request_timeout=kube.TIMEOUT_SECONDS,
         )
 
         def retained() -> None:
-            observed = control_plane.modelplane("modeldeployments", DEPLOYMENT, NAMESPACE)
+            observed = control_plane.modelplane("modeldeployments", case.name, case.namespace)
             assert observed is not None
             assert any(
                 c["type"] == "ReplicasScheduled" and c["status"] == "False" and c["reason"] == "InvalidTemplate"
                 for c in observed.get("status", {}).get("conditions", [])
             ), observed.get("status")
-            retained_graphs = graphs(workload)
+            retained_graphs = graphs(workload, case)
             assert len(retained_graphs) == 1
             assert retained_graphs[0]["metadata"]["uid"] == accepted["uid"]
             assert retained_graphs[0]["metadata"]["generation"] == accepted["generation"]
@@ -242,14 +249,20 @@ def exercise_serving(
         wait.until(retained, timeout=120, what="an invalid edit to retain the serving graph", retry=kube.RETRY)
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda c: f"{c.backend}-{c.mode}")
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(case, id=f"{case.backend}-{case.mode}", marks=pytest.mark.xdist_group(case.backend))
+        for case in CASES
+    ],
+)
 def test_serving(
     case: Case, control_plane: kube.Cluster, workload: kube.Cluster, control_plane_client: gateway.Client
 ) -> None:
     """A ModelDeployment serves streaming and non-streaming requests through its generated DGD."""
     try:
         control_plane.core.create_namespace(
-            client.V1Namespace(metadata=client.V1ObjectMeta(name=NAMESPACE)), _request_timeout=kube.TIMEOUT_SECONDS
+            client.V1Namespace(metadata=client.V1ObjectMeta(name=case.namespace)), _request_timeout=kube.TIMEOUT_SECONDS
         )
     except client.ApiException as error:
         if error.status != 409:
@@ -257,14 +270,14 @@ def test_serving(
     service = {
         "apiVersion": "modelplane.ai/v1alpha1",
         "kind": "ModelService",
-        "metadata": {"name": "mock", "namespace": NAMESPACE},
+        "metadata": {"name": case.name, "namespace": case.namespace},
         "spec": {
             "endpoints": [
                 {
                     "name": "mock",
                     "selector": {
                         "matchLabels": {
-                            "modelplane.ai/deployment": DEPLOYMENT,
+                            "modelplane.ai/deployment": case.name,
                         }
                     },
                 }
@@ -272,13 +285,13 @@ def test_serving(
         },
     }
     control_plane.custom.create_namespaced_custom_object(
-        "modelplane.ai", "v1alpha1", NAMESPACE, "modelservices", service, _request_timeout=kube.TIMEOUT_SECONDS
+        "modelplane.ai", "v1alpha1", case.namespace, "modelservices", service, _request_timeout=kube.TIMEOUT_SECONDS
     )
     try:
         control_plane.custom.create_namespaced_custom_object(
             "modelplane.ai",
             "v1alpha1",
-            NAMESPACE,
+            case.namespace,
             "modeldeployments",
             deployment(case),
             _request_timeout=kube.TIMEOUT_SECONDS,
@@ -302,22 +315,27 @@ def test_serving(
         exercise_serving(control_plane, workload, control_plane_client, case, url, body)
 
         # Verify that real running engine pods, rather than KWOK, claimed the fake devices.
-        graph = graphs(workload)[0]
+        graph = graphs(workload, case)[0]
         namespace = graph["metadata"]["namespace"]
+        pods = workload.core.list_namespaced_pod(
+            namespace, label_selector=f"modelplane.ai/deployment={case.name}", _request_timeout=kube.TIMEOUT_SECONDS
+        ).items
+        owners = {pod.metadata.uid for pod in pods}
         claims = workload.custom.list_namespaced_custom_object(
             "resource.k8s.io", "v1", namespace, "resourceclaims", _request_timeout=kube.TIMEOUT_SECONDS
         )["items"]
+        claims = [c for c in claims if any(o["uid"] in owners for o in c["metadata"].get("ownerReferences", []))]
         assert len(claims) == (2 if case.mode == "PrefillDecode" else 1), claims
         assert all(c.get("status", {}).get("allocation") for c in claims), claims
     finally:
-        for plural, name in (("modelservices", "mock"), ("modeldeployments", DEPLOYMENT)):
+        for plural in ("modelservices", "modeldeployments"):
             try:
                 control_plane.custom.delete_namespaced_custom_object(
                     "modelplane.ai",
                     "v1alpha1",
-                    NAMESPACE,
+                    case.namespace,
                     plural,
-                    name,
+                    case.name,
                     body={"propagationPolicy": "Foreground"},
                     _request_timeout=kube.TIMEOUT_SECONDS,
                 )
@@ -326,11 +344,11 @@ def test_serving(
                     raise
 
         def removed() -> None:
-            assert control_plane.modelplane("modeldeployments", DEPLOYMENT, NAMESPACE) is None
-            assert control_plane.modelplane("modelservices", "mock", NAMESPACE) is None
-            assert not graphs(workload)
+            assert control_plane.modelplane("modeldeployments", case.name, case.namespace) is None
+            assert control_plane.modelplane("modelservices", case.name, case.namespace) is None
+            assert not graphs(workload, case)
             pods = workload.core.list_pod_for_all_namespaces(
-                label_selector=f"modelplane.ai/deployment={DEPLOYMENT}", _request_timeout=kube.TIMEOUT_SECONDS
+                label_selector=f"modelplane.ai/deployment={case.name}", _request_timeout=kube.TIMEOUT_SECONDS
             )
             assert not pods.items, "the graph left running or terminating pods"
 

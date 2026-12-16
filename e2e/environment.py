@@ -28,6 +28,7 @@ the model manifests. The tests in e2e/clouds/ then audit placement.
 """
 
 import argparse
+import concurrent.futures
 import ipaddress
 import json
 import logging
@@ -39,7 +40,7 @@ import tempfile
 
 import yaml
 
-from e2e import clouds, dynamo
+from e2e import clouds, dynamo, wait
 
 log = logging.getLogger(__name__)
 
@@ -85,14 +86,29 @@ def up(*, apply_manifests: bool, cloud: clouds.Cloud | None = None, dynamo_stack
     composition functions the ServingStack pipeline doesn't call.
     """
     if dynamo_stack:
-        log.info("Building the CPU Mocker servers matched to the Dynamo snapshot")
-        run("docker", "build", "--file=e2e/dynamo/Dockerfile", f"--tag={dynamo.MOCKER_IMAGE}", "e2e/dynamo")
-    up_workload(cloud=cloud)
-    up_control_plane()
+        with wait.phase("Mocker image"):
+            if expected := os.environ.get("MODELPLANE_MOCKER_IMAGE_ID"):
+                # CI builds this exact Dockerfile with an external BuildKit cache.
+                actual = output("docker", "image", "inspect", "--format={{.Id}}", dynamo.MOCKER_IMAGE)
+                if actual != expected:
+                    msg = f"prepared Mocker image {actual} does not match CI build {expected}"
+                    raise BringUpError(msg)
+                log.info("Using prepared Mocker image %s", actual)
+            else:
+                log.info("Building the CPU Mocker servers matched to the Dynamo snapshot")
+                run("docker", "build", "--file=e2e/dynamo/Dockerfile", f"--tag={dynamo.MOCKER_IMAGE}", "e2e/dynamo")
+    with wait.phase("Workload cluster"):
+        up_workload(cloud=cloud)
+
+    # Image downloads and the native image import can overlap the control-plane install.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        images = pool.submit(prepare_dynamo_images) if dynamo_stack else None
+        with wait.phase("Control plane"):
+            up_control_plane()
+        if images is not None:
+            images.result()
     if cloud is not None:
         park_unused_functions()
-    if dynamo_stack:
-        load_mocker_image()
     if not apply_manifests:
         what = MANIFESTS if cloud is None else f"the {cloud.cloud} ServingStack"
         log.info("Control plane ready. Skipped applying %s", what)
@@ -129,6 +145,28 @@ def up(*, apply_manifests: bool, cloud: clouds.Cloud | None = None, dynamo_stack
     for stale in sorted({node["metadata"]["name"] for node in json.loads(observed)["items"]} - wanted):
         kubectl(WORKLOAD_CONTEXT, "delete", "node", stale)
     kubectl(CONTROL_PLANE_CONTEXT, "apply", "--filename=-", stdin=json.dumps(clouds.serving_stack(cloud)))
+
+
+def prepare_dynamo_images() -> None:
+    """Populate the workload node's image store while Crossplane installs."""
+    with wait.phase("Dynamo image preparation"):
+        nodes = output("kind", "get", "nodes", f"--name={WORKLOAD}").split()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(load_mocker_image)]
+            futures.extend(
+                pool.submit(pull_dynamo_image, node, image) for node in nodes for image in dynamo.runtime_images()
+            )
+            for future in futures:
+                future.result()
+
+
+def pull_dynamo_image(node: str, image: str) -> None:
+    """Warm containerd's cache; a failed prefetch leaves the ordinary kubelet retry path."""
+    with wait.phase(f"Pull {image}"):
+        try:
+            run("docker", "exec", node, "crictl", "pull", image)
+        except subprocess.CalledProcessError:
+            log.warning("Could not prefetch %s; kubelet will pull it when the pod starts", image)
 
 
 def load_mocker_image() -> None:

@@ -400,6 +400,7 @@
       # CLI generates.
       venv = pythonSet.mkVirtualEnv "modelplane-e2e-env" {
         pytest = [ ];
+        pytest-xdist = [ ];
         kubernetes = [ ];
         crossplane-models = [ ];
         pydantic = [ ];
@@ -447,11 +448,13 @@
                   "")
                     python -m e2e.environment up --dynamo
                     exec python -m pytest e2e/dynamo \
+                      -n 3 --dist=loadgroup --durations=6 \
                       -o log_cli=true --log-cli-level=INFO
                     ;;
                   --test)
                     shift
                     exec python -m pytest e2e/dynamo \
+                      -n 3 --dist=loadgroup --durations=6 \
                       -o log_cli=true --log-cli-level=INFO "$@"
                     ;;
                   *)

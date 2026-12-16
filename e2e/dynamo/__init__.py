@@ -15,4 +15,23 @@
 
 """GPU-free Dynamo serving through native Mocker servers and real sidecars."""
 
+import ast
+import pathlib
+
 MOCKER_IMAGE = "modelplane-dynamo-mocker:8d8c6cf"
+PLANNER_IMAGE = "nvcr.io/nvidia/ai-dynamo/dynamo-planner-nightly:20261209-8d8c6cf"
+
+
+def runtime_images() -> list[str]:
+    """Read the lowering's image pins without importing its composition function."""
+    source = pathlib.Path(__file__).resolve().parents[2] / "functions/compose-model-replica/function/stacks/dynamo.py"
+    constants = {
+        node.targets[0].id: node.value.value
+        for node in ast.parse(source.read_text()).body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    }
+    return [constants["FRONTEND_IMAGE"], constants["RUNTIME_IMAGE"], PLANNER_IMAGE]
