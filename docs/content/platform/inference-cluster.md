@@ -236,7 +236,10 @@ Set the native TensorRT-LLM flag
 `--served_model_name=$(MODELPLANE_SERVED_MODEL_NAME)` to use the deployment's
 served name, just as native vLLM and SGLang launches do. The sidecar registers
 the name OpenEngine reports through `GetModelInfo`. Modelplane's existing
-ModelEndpoint rewrite targets that served name on both stacks.
+ModelEndpoint rewrite targets that served name on both stacks. In shell-form
+TensorRT-LLM launches, model arguments support `$VAR` and `${VAR}` references.
+Other shell expansions such as `${VAR:-default}` are rejected: generated runtime
+arguments use exec form and cannot evaluate them.
 
 For GPU-free testing, `python3 -m dynamo.mocker` is also supported. It already
 contains the Dynamo runtime, so Modelplane generates the frontend without an

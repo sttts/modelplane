@@ -1,0 +1,69 @@
+{
+  "name": "TRTShellTrimModel",
+  "reason": "Shell expansions that cannot be preserved in the exec-form runtime arguments are rejected before placement.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 3,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "nvcr.io/nvidia/tensorrt-llm/release:1.4.0rc6.dev202612040007",
+                      "command": [
+                        "sh",
+                        "-c"
+                      ],
+                      "args": [
+                        "trtllm-serve \"${MODEL%/weights}\" --grpc --grpc-protocol openengine --port 30001"
+                      ],
+                      "env": [
+                        {
+                          "name": "MODEL",
+                          "value": "/models/weights"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "logging",
+                      "image": "example/logger:1",
+                      "args": [
+                        "--stdout"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": "TensorRT-LLM model arguments require a concrete value or an environment variable"
+}

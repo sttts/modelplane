@@ -195,11 +195,13 @@ def flag(tokens: list[str], name: str) -> str | None:
 def _argument(value: str, container: dict) -> str:
     """Translate simple shell environment references for generated exec-form arguments."""
     command = container.get("command") or []
-    if command and command[0].rsplit("/", 1)[-1] in {"sh", "bash", "dash"}:
+    shell = bool(command and command[0].rsplit("/", 1)[-1] in {"sh", "bash", "dash"})
+    if shell:
         value = re.sub(
             r"\$\{([A-Za-z_][A-Za-z_0-9]*)\}|\$([A-Za-z_][A-Za-z_0-9]*)", lambda m: f"$({m[1] or m[2]})", value
         )
-    if "`" in value or re.search(r"\$\((?![A-Za-z_][A-Za-z_0-9]*\))", value):
+    remaining = re.sub(r"\$\([A-Za-z_][A-Za-z_0-9]*\)", "", value)
+    if "`" in remaining or "$(" in remaining or (shell and "$" in remaining):
         raise ValueError("TensorRT-LLM model arguments require a concrete value or an environment variable")
     return value
 

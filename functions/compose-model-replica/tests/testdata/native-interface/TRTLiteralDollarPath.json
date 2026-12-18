@@ -1,0 +1,35 @@
+{
+  "name": "TRTLiteralDollarPath",
+  "reason": "An exec-form model path keeps literal dollar characters because neither native process evaluates a shell.",
+  "container": {
+    "name": "engine",
+    "image": "example/native-trt:1",
+    "command": [
+      "trtllm-serve"
+    ],
+    "args": [
+      "/models/dollar$weights",
+      "--grpc",
+      "--grpc-protocol",
+      "openengine",
+      "--port",
+      "30001"
+    ]
+  },
+  "phase": null,
+  "want": {
+    "interface": {
+      "backend": "trtllm",
+      "grpc_port": 30001,
+      "model_path": "/models/dollar$weights",
+      "context_length": null
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:30001",
+      "--model-path",
+      "/models/dollar$weights"
+    ],
+    "system_port": 9090
+  }
+}
