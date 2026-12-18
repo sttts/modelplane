@@ -294,10 +294,12 @@ spec:
 
 The pinned operator accepts separate role PodTemplates and selects native engine
 sidecar mode from `initContainers[name=runtime]` with `restartPolicy: Always` in
-the serving member. Modelplane injects it into serving members and explicit
-TensorRT-LLM telemetry listeners.
-vLLM/SGLang Workers never receive one, even when they share gRPC flags with
-the Leader. TensorRT-LLM data-parallel Workers exposing gRPC get a telemetry sidecar.
+the serving member. Modelplane injects it into serving members, including
+vLLM hybrid-DP and SGLang attention-DP Workers with local serving ranks.
+TP Workers remain compute-only even when they share gRPC flags with the Leader.
+DP Worker ownership requires concrete native parallelism sizes and a node count
+matching the gang. Unsupported or ambiguous layouts are rejected before placement.
+TensorRT-LLM data-parallel Workers exposing gRPC get a telemetry sidecar.
 Tensor-parallel Workers running `sshd` have no listener and no sidecar.
 OpenEngine identifies a telemetry follower without registering another
 inference worker. The operator preserves

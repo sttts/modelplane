@@ -93,7 +93,7 @@ def _frontend_env(replica: v1alpha1.ModelReplica) -> list[dict]:
 def _runtime(replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine, member: v1alpha1.Member) -> dict | None:
     authored = base.engine_container(member)
 
-    # Only TRT Workers declaring OpenEngine need a telemetry relay; TP followers remain compute-only.
+    # Serving DP Workers register their local ranks; TP followers remain compute-only.
     if not native_interface.needs_runtime(member.model_dump(exclude_none=True)):
         return None
     interface = native_interface.inspect(authored.model_dump(exclude_none=True))

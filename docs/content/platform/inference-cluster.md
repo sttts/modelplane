@@ -208,8 +208,15 @@ Serving members must enable their native gRPC listener. Declare its `grpc`
 container port or a concrete `--grpc-port`; a declared gRPC readiness port is
 also accepted. Conflicting declarations fail composition. Modelplane preserves
 engine flags and authored probes. It injects a matching native init sidecar
-named `runtime` with `restartPolicy: Always`. vLLM/SGLang Workers receive no
-runtime, even when they share native gRPC flags with the Leader. TensorRT-LLM
+named `runtime` with `restartPolicy: Always`. Tensor-parallel Workers remain
+compute-only, even when they share native gRPC flags with the Leader. Serving vLLM hybrid-DP
+and SGLang attention-DP Workers each receive a runtime for their local ranks.
+For vLLM DP Workers, supply `--data-parallel-hybrid-lb`, concrete
+`--data-parallel-size`, `--data-parallel-size-local` and `--nnodes` values, with
+global DP size equal to local DP size times the gang's node count. For SGLang,
+supply concrete `--attn-dp-size` and `--nnodes` values, with attention DP size
+divisible by the node count. In both cases `--nnodes` must match one Leader plus
+`worker.nodes`. Ambiguous layouts are rejected before placement. TensorRT-LLM
 data-parallel Workers declaring a gRPC listener receive a telemetry sidecar.
 Tensor-parallel Workers running only `sshd` have no listener and receive none.
 OpenEngine identifies a telemetry follower without registering another

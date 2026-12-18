@@ -1,0 +1,140 @@
+{
+  "name": "VLLMDPWithoutHybrid",
+  "reason": "Unsupported or ambiguous local DP ownership is rejected before scheduling or graph creation.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "copies": 1,
+          "members": [
+            {
+              "deviceRequests": [
+                {
+                  "count": 8,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Leader",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "command": [
+                        "vllm",
+                        "serve"
+                      ],
+                      "image": "vllm/vllm-openai:v0.32.0",
+                      "name": "engine",
+                      "args": [
+                        "--model",
+                        "Qwen/Qwen3-0.6B",
+                        "--grpc-port=30001",
+                        "--data-parallel-size=4",
+                        "--data-parallel-size-local=2",
+                        "--nnodes=2",
+                        "--node-rank=$(MODELPLANE_RANK)",
+                        "--data-parallel-address=$(MODELPLANE_LEADER_ADDRESS)",
+                        "--data-parallel-rpc-port=13445"
+                      ],
+                      "readinessProbe": {
+                        "grpc": {
+                          "port": 30001
+                        },
+                        "periodSeconds": 5
+                      },
+                      "env": [
+                        {
+                          "name": "VLLM_USE_RUST_FRONTEND",
+                          "value": "1"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "deviceRequests": [
+                {
+                  "count": 8,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Worker",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "command": [
+                        "vllm",
+                        "serve"
+                      ],
+                      "image": "registry.example/native-engine:arbitrary-tag",
+                      "name": "engine",
+                      "args": [
+                        "--model",
+                        "Qwen/Qwen3-0.6B",
+                        "--grpc-port=30001",
+                        "--data-parallel-size=4",
+                        "--data-parallel-size-local=2",
+                        "--nnodes=2",
+                        "--node-rank=$(MODELPLANE_RANK)",
+                        "--data-parallel-address=$(MODELPLANE_LEADER_ADDRESS)",
+                        "--data-parallel-rpc-port=13445"
+                      ],
+                      "env": [
+                        {
+                          "name": "VLLM_USE_RUST_FRONTEND",
+                          "value": "1"
+                        }
+                      ]
+                    }
+                  ],
+                  "initContainers": [
+                    {
+                      "name": "prepare",
+                      "image": "example/prepare:1",
+                      "command": [
+                        "prepare"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "worker": {
+                "nodes": 1
+              }
+            }
+          ],
+          "name": "main"
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": "Dynamo vLLM DP Workers require explicit --data-parallel-hybrid-lb and local rank sizes"
+}

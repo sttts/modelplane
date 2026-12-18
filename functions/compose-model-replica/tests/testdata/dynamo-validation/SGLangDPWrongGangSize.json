@@ -1,0 +1,122 @@
+{
+  "name": "SGLangDPWrongGangSize",
+  "reason": "Unsupported or ambiguous local DP ownership is rejected before scheduling or graph creation.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "copies": 1,
+          "members": [
+            {
+              "deviceRequests": [
+                {
+                  "count": 8,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Leader",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "command": [
+                        "python3",
+                        "-m",
+                        "sglang.launch_server"
+                      ],
+                      "image": "lmsysorg/sglang:latest",
+                      "name": "engine",
+                      "args": [
+                        "--model-path",
+                        "Qwen/Qwen3-0.6B",
+                        "--grpc-port=30001",
+                        "--tp-size=2",
+                        "--attn-dp-size=2",
+                        "--nnodes=3",
+                        "--node-rank=$(MODELPLANE_RANK)",
+                        "--dist-init-addr=$(MODELPLANE_LEADER_ADDRESS):50000"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "deviceRequests": [
+                {
+                  "count": 8,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Worker",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "command": [
+                        "python3",
+                        "-m",
+                        "sglang.launch_server"
+                      ],
+                      "image": "lmsysorg/sglang:latest",
+                      "name": "engine",
+                      "args": [
+                        "--model-path",
+                        "Qwen/Qwen3-0.6B",
+                        "--grpc-port=30001",
+                        "--tp-size=2",
+                        "--attn-dp-size=2",
+                        "--nnodes=3",
+                        "--node-rank=$(MODELPLANE_RANK)",
+                        "--dist-init-addr=$(MODELPLANE_LEADER_ADDRESS):50000"
+                      ]
+                    }
+                  ],
+                  "initContainers": [
+                    {
+                      "name": "prepare",
+                      "image": "example/prepare:1",
+                      "command": [
+                        "prepare"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "worker": {
+                "nodes": 1
+              }
+            }
+          ],
+          "name": "main"
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": "Dynamo SGLang DP Workers require --nnodes to match the gang and attention DP size divisible by nodes"
+}

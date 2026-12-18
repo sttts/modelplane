@@ -108,14 +108,66 @@ def _native_tokens(container: dict) -> list[str]:
     return tokens[start:end]
 
 
+def _parallel_size(tokens: list[str], name: str) -> int:
+    """Require known DP ownership before injecting a runtime into every Worker."""
+    value = flag(tokens, name)
+    try:
+        size = int(value or "")
+        if size < 1:
+            raise ValueError
+    except ValueError as err:
+        raise ValueError(f"Native {name} must be a concrete positive integer for Dynamo DP Workers") from err
+    return size
+
+
+def _dp_worker(member: dict, framework: str, tokens: list[str]) -> bool:
+    """Recognize layouts where each node owns a local range of serving ranks."""
+    nodes = int((member.get("worker") or {}).get("nodes", 1)) + 1
+    if framework == "vllm":
+        if "--headless" in tokens:
+            return False
+        selectors = {token.split("=", 1)[0] for token in tokens if token.startswith("--data-parallel-")}
+        if not selectors or (
+            selectors == {"--data-parallel-size"} and _parallel_size(tokens, "--data-parallel-size") == 1
+        ):
+            return False
+        if "--data-parallel-hybrid-lb" not in tokens:
+            raise ValueError("Dynamo vLLM DP Workers require explicit --data-parallel-hybrid-lb and local rank sizes")
+        total = _parallel_size(tokens, "--data-parallel-size")
+        local = _parallel_size(tokens, "--data-parallel-size-local")
+        if _parallel_size(tokens, "--nnodes") != nodes or total != local * nodes:
+            raise ValueError(
+                "Dynamo vLLM DP Workers require --nnodes to match the gang and global DP size = local DP size * nodes"
+            )
+        return True
+
+    if "--enable-dp-attention" in tokens or (
+        flag(tokens, "--dp-size") is not None and _parallel_size(tokens, "--dp-size") != 1
+    ):
+        raise ValueError("Dynamo SGLang DP Workers require explicit --attn-dp-size; other DP selectors are unsupported")
+    if flag(tokens, "--attn-dp-size") is None:
+        return False
+    total = _parallel_size(tokens, "--attn-dp-size")
+    if total == 1:
+        return False
+    if _parallel_size(tokens, "--nnodes") != nodes or total % nodes:
+        raise ValueError(
+            "Dynamo SGLang DP Workers require --nnodes to match the gang and attention DP size divisible by nodes"
+        )
+    return True
+
+
 def needs_runtime(member: dict) -> bool:
-    """Integrated Mocker owns its runtime; native TRT DP workers need a sidecar."""
+    """Serving DP Workers need a local runtime; TP followers remain compute-only."""
     container = next(c for c in member["template"]["spec"]["containers"] if c["name"] == "engine")
     framework = backend(container)
     if framework == "mocker":
         return False
     if member.get("role") != "Worker":
         return True
+    tokens = _native_tokens(container)
+    if framework in {"vllm", "sglang"}:
+        return _dp_worker(member, framework, tokens)
     if framework != "trtllm":
         return False
     return (
